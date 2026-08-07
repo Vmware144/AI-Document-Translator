@@ -1,4 +1,5 @@
 import hashlib
+import logging
 from pathlib import Path
 
 import streamlit as st
@@ -13,12 +14,13 @@ from analysis import (
     analyze_document,
 )
 from document_processor import DocumentExtractionError, extract_document
-from exporter import create_editable_docx
+from exporter import create_editable_docx, translated_filename
 from translator import LANGUAGES, PROVIDERS, TranslationError, translate_document
 
 
 load_dotenv()
 st.set_page_config(page_title="AI Document Translator", page_icon="🌐", layout="centered")
+logger = logging.getLogger(__name__)
 
 
 def clear_translation() -> None:
@@ -161,16 +163,17 @@ else:
             else:
                 clear_translation()
                 progress = st.progress(0, text="Preparing translation...")
+                fallback_status = st.empty()
 
                 def update_progress(current: int, total: int, active_provider: str) -> None:
                     progress.progress(
                         current / total,
-                        text=f"Translating section {current} of {total} with {active_provider}...",
+                        text=f"Translating block {current} of {total} with {active_provider}...",
                     )
 
                 def show_fallback(section: int, failed_provider: str, backup_provider: str) -> None:
-                    st.warning(
-                        f"{failed_provider} unavailable for section {section}. "
+                    fallback_status.warning(
+                        f"{failed_provider} unavailable for block {section}. "
                         f"Trying {backup_provider}..."
                     )
 
@@ -198,6 +201,7 @@ else:
                     st.error(str(exc))
                 finally:
                     progress.empty()
+                    fallback_status.empty()
 
         translation_matches_selection = (
             st.session_state.get("translated_text")
@@ -220,18 +224,15 @@ else:
                 st.caption(f"Translated using: {', '.join(providers_used)}")
             try:
                 docx_data = create_editable_docx(translated_text, target_language)
-                safe_stem = "".join(
-                    char if char.isalnum() or char in "-_" else "_"
-                    for char in Path(uploaded_file.name).stem
-                ).strip("_") or "document"
                 st.download_button(
                     "Download Editable DOCX",
                     data=docx_data,
-                    file_name=f"{safe_stem}_translated.docx",
+                    file_name=translated_filename(uploaded_file.name, target_language),
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     use_container_width=True,
                 )
-            except Exception as exc:
-                st.error(f"Could not create the Word document: {exc}")
+            except Exception:
+                logger.exception("Could not create the translated Word document.")
+                st.error("Could not create the translated Word document.")
         elif st.session_state.get("translated_text"):
             st.info("The language selection changed. Translate again to create a matching result.")

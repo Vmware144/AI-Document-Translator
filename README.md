@@ -69,7 +69,8 @@ Streamlit should open automatically at `http://localhost:8501`.
 - Uses Azure Translator Text Translation by default, with automatic per-section fallback to Gemini and Groq.
 - Splits large documents into ordered sections and shows translation progress.
 - Keeps the translation editable across Streamlit reruns.
-- Exports headings, paragraphs, lists, and simple Markdown tables to an editable DOCX.
+- Translates Markdown block content while preserving headings, paragraphs, lists, and simple tables.
+- Exports recognizable Word structure with language-coded filenames such as `contract_th_translated.docx`.
 
 ## Limitations
 

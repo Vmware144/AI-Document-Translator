@@ -8,6 +8,8 @@ import streamlit as st
 from google import genai
 from groq import Groq
 
+from document_structure import DocumentBlock, blocks_to_markdown, parse_markdown_blocks
+
 
 GEMINI_MODEL = "gemini-2.5-flash-lite"
 GROQ_MODEL = "llama-3.3-70b-versatile"
@@ -296,43 +298,62 @@ def translate_document(
     if provider not in PROVIDERS:
         raise TranslationError("The selected translation provider is not supported.")
 
-    chunks = chunk_document(text)
-    if not chunks:
+    blocks = parse_markdown_blocks(text)
+    if not blocks:
         raise TranslationError("There is no document content to translate.")
 
-    translations: list[str] = []
     providers_used: list[str] = []
     provider_chain = PROVIDERS[PROVIDERS.index(provider) :]
     if not automatic_fallback:
         provider_chain = (provider,)
 
-    for index, chunk in enumerate(chunks, start=1):
-        translated = None
-        last_error: ProviderAPIError | None = None
-        for provider_index, active_provider in enumerate(provider_chain):
-            if progress_callback:
-                progress_callback(index, len(chunks), active_provider)
-            try:
-                translated = translate_text(
-                    chunk, source_language, target_language, active_provider
-                )
-                if active_provider not in providers_used:
-                    providers_used.append(active_provider)
-                break
-            except ProviderAPIError as exc:
-                last_error = exc
-                if provider_index + 1 < len(provider_chain) and fallback_callback:
-                    fallback_callback(
-                        index, active_provider, provider_chain[provider_index + 1]
+    def translate_block_text(block_text: str, block_index: int) -> str:
+        translated_parts: list[str] = []
+        for part in chunk_document(block_text):
+            translated = None
+            last_error: ProviderAPIError | None = None
+            for provider_index, active_provider in enumerate(provider_chain):
+                if progress_callback:
+                    progress_callback(block_index, len(blocks), active_provider)
+                try:
+                    translated = translate_text(
+                        part, source_language, target_language, active_provider
                     )
+                    if active_provider not in providers_used:
+                        providers_used.append(active_provider)
+                    break
+                except ProviderAPIError as exc:
+                    last_error = exc
+                    if provider_index + 1 < len(provider_chain) and fallback_callback:
+                        fallback_callback(
+                            block_index,
+                            active_provider,
+                            provider_chain[provider_index + 1],
+                        )
+            if translated is None:
+                if automatic_fallback:
+                    raise TranslationError(
+                        "Translation failed with all configured providers."
+                    ) from last_error
+                raise TranslationError(str(last_error)) from last_error
+            translated_parts.append(translated)
+        return "\n\n".join(translated_parts)
 
-        if translated is None:
-            if automatic_fallback:
-                raise TranslationError(
-                    "Translation failed with all configured providers."
-                ) from last_error
-            raise TranslationError(str(last_error)) from last_error
+    translated_blocks: list[DocumentBlock] = []
+    for block_index, block in enumerate(blocks, start=1):
+        block_type = block.get("type", "paragraph")
+        if block_type == "table":
+            translated_rows = [
+                [translate_block_text(cell, block_index) if cell else "" for cell in row]
+                for row in block.get("rows", [])
+            ]
+            translated_blocks.append({"type": "table", "rows": translated_rows})
+        else:
+            translated_blocks.append(
+                {
+                    "type": block_type,
+                    "text": translate_block_text(block.get("text", ""), block_index),
+                }
+            )
 
-        translations.append(translated)
-
-    return "\n\n".join(translations), tuple(providers_used)
+    return blocks_to_markdown(translated_blocks), tuple(providers_used)
