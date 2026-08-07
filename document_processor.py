@@ -29,9 +29,13 @@ def extract_document(file_bytes: bytes, suffix: str) -> str:
     except DocumentExtractionError:
         raise
     except Exception as exc:
+        if "libgl.so.1" in str(exc).lower():
+            raise DocumentExtractionError(
+                "Document processing service is missing a required system library. "
+                "Please check the Streamlit deployment dependencies."
+            ) from exc
         raise DocumentExtractionError(
-            "Could not extract this document. It may be corrupted or unsupported. "
-            f"Details: {exc}"
+            "Could not extract this document. The file may be corrupted or unsupported."
         ) from exc
     finally:
         if temporary_path is not None:
