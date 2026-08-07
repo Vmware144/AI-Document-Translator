@@ -64,6 +64,7 @@ Streamlit should open automatically at `http://localhost:8501`.
 
 - Uploads PDF and DOCX files and shows their name, type, and size.
 - Extracts structured Markdown with Docling.
+- Summarizes documents, extracts key points and important information, and answers questions using Gemini with optional Groq fallback.
 - Translates supported languages, including automatic source-language detection.
 - Uses Azure Translator Text Translation by default, with automatic per-section fallback to Gemini and Groq.
 - Splits large documents into ordered sections and shows translation progress.

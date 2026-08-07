@@ -4,6 +4,14 @@ from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
+from analysis import (
+    ANALYSIS_PROVIDERS,
+    IMPORTANT_INFORMATION_TASK,
+    KEY_POINTS_TASK,
+    SUMMARY_TASK,
+    DocumentAnalysisError,
+    analyze_document,
+)
 from document_processor import DocumentExtractionError, extract_document
 from exporter import create_editable_docx
 from translator import LANGUAGES, PROVIDERS, TranslationError, translate_document
@@ -19,6 +27,16 @@ def clear_translation() -> None:
     st.session_state.translation_target = None
     st.session_state.translation_provider = None
     st.session_state.translation_providers_used = ()
+
+
+def clear_analysis() -> None:
+    st.session_state.analysis_result = ""
+    st.session_state.analysis_providers_used = ()
+
+
+def clear_document_outputs() -> None:
+    clear_translation()
+    clear_analysis()
 
 
 def format_size(size_bytes: int) -> str:
@@ -51,7 +69,7 @@ else:
                 extracted = extract_document(uploaded_bytes, suffix)
             st.session_state.upload_fingerprint = fingerprint
             st.session_state.extracted_text = extracted
-            clear_translation()
+            clear_document_outputs()
         except DocumentExtractionError as exc:
             st.error(str(exc))
 
@@ -64,8 +82,66 @@ else:
             height=320,
             label_visibility="collapsed",
             help="You can correct the extracted content before translating.",
-            on_change=clear_translation,
+            on_change=clear_document_outputs,
         )
+
+        st.divider()
+        st.subheader("Document Analysis")
+        analysis_provider = st.selectbox("Analysis Provider", ANALYSIS_PROVIDERS, index=0)
+        analysis_fallback = st.checkbox(
+            "Automatically use Groq if Gemini fails",
+            value=True,
+            disabled=analysis_provider != "Gemini",
+        )
+
+        summary_column, points_column, information_column = st.columns(3)
+        summarize_clicked = summary_column.button("Summarize", use_container_width=True)
+        key_points_clicked = points_column.button("Key Points", use_container_width=True)
+        information_clicked = information_column.button(
+            "Extract Important Information", use_container_width=True
+        )
+
+        question = st.text_input("Ask something about this document")
+        ask_clicked = st.button("Ask")
+
+        analysis_task = None
+        if summarize_clicked:
+            analysis_task = SUMMARY_TASK
+        elif key_points_clicked:
+            analysis_task = KEY_POINTS_TASK
+        elif information_clicked:
+            analysis_task = IMPORTANT_INFORMATION_TASK
+        elif ask_clicked:
+            if question.strip():
+                analysis_task = f"Question: {question.strip()}"
+            else:
+                st.warning("Enter a question about the document first.")
+
+        if analysis_task:
+            clear_analysis()
+            try:
+                with st.spinner("Analyzing document..."):
+                    analysis_result, analysis_providers_used = analyze_document(
+                        extracted_text,
+                        analysis_task,
+                        analysis_provider,
+                        analysis_fallback,
+                        lambda failed, backup: st.warning(
+                            f"{failed} unavailable. Trying {backup}..."
+                        ),
+                    )
+                st.session_state.analysis_result = analysis_result
+                st.session_state.analysis_providers_used = analysis_providers_used
+            except DocumentAnalysisError as exc:
+                st.error(str(exc))
+
+        if st.session_state.get("analysis_result"):
+            st.markdown("#### Analysis Result")
+            st.markdown(st.session_state.analysis_result)
+            st.caption(
+                "Analyzed using: "
+                f"{', '.join(st.session_state.get('analysis_providers_used', ()))}"
+            )
 
         st.divider()
         language_names = list(LANGUAGES)
