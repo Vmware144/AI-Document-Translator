@@ -1,0 +1,6 @@
+streamlit
+docling
+python-docx
+google-genai
+groq
+python-dotenv

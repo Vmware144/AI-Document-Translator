@@ -1,0 +1,153 @@
+import hashlib
+from pathlib import Path
+
+import streamlit as st
+from dotenv import load_dotenv
+
+from document_processor import DocumentExtractionError, extract_document
+from exporter import create_editable_docx
+from translator import LANGUAGES, PROVIDERS, TranslationError, translate_document
+
+
+load_dotenv()
+st.set_page_config(page_title="AI Document Translator", page_icon="🌐", layout="centered")
+
+
+def clear_translation() -> None:
+    st.session_state.translated_text = ""
+    st.session_state.translation_source = None
+    st.session_state.translation_target = None
+    st.session_state.translation_provider = None
+
+
+def format_size(size_bytes: int) -> str:
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    return f"{size_bytes / (1024 * 1024):.1f} MB"
+
+
+st.title("AI Document Translator")
+st.caption("Upload → Extract → Translate with Gemini → Edit → Download DOCX")
+
+uploaded_file = st.file_uploader("Upload PDF or DOCX", type=["pdf", "docx"])
+
+if uploaded_file is None:
+    st.info("Upload a PDF or DOCX document to begin.")
+else:
+    uploaded_bytes = uploaded_file.getvalue()
+    suffix = Path(uploaded_file.name).suffix.lower()
+    fingerprint = hashlib.sha256(uploaded_bytes).hexdigest()
+    file_type = suffix.removeprefix(".").upper()
+
+    st.write(f"**{uploaded_file.name}**")
+    st.caption(f"{file_type} • {format_size(len(uploaded_bytes))}")
+
+    if st.session_state.get("upload_fingerprint") != fingerprint:
+        try:
+            with st.spinner("Extracting document content..."):
+                extracted = extract_document(uploaded_bytes, suffix)
+            st.session_state.upload_fingerprint = fingerprint
+            st.session_state.extracted_text = extracted
+            clear_translation()
+        except DocumentExtractionError as exc:
+            st.error(str(exc))
+
+    if st.session_state.get("upload_fingerprint") == fingerprint:
+        st.divider()
+        st.subheader("Original Document")
+        extracted_text = st.text_area(
+            "Extracted content",
+            key="extracted_text",
+            height=320,
+            label_visibility="collapsed",
+            help="You can correct the extracted content before translating.",
+            on_change=clear_translation,
+        )
+
+        st.divider()
+        language_names = list(LANGUAGES)
+        source_language = st.selectbox("Source Language", ["Auto Detect", *language_names])
+        target_language = st.selectbox("Target Language", language_names, index=1)
+        provider = st.radio("AI Provider", PROVIDERS, horizontal=True, index=0)
+        st.caption(f"Provider: {provider}")
+        automatic_fallback = st.checkbox(
+            "Automatically use backup provider if primary fails",
+            value=True,
+        )
+
+        if st.button("Translate Document", type="primary", use_container_width=True):
+            if not extracted_text.strip():
+                st.error("The document is empty. Add or extract some text before translating.")
+            elif source_language == target_language:
+                st.warning("Source and target languages must be different.")
+            else:
+                clear_translation()
+                progress = st.progress(0, text="Preparing translation...")
+
+                def update_progress(current: int, total: int, active_provider: str) -> None:
+                    progress.progress(
+                        current / total,
+                        text=f"Translating section {current} of {total} with {active_provider}...",
+                    )
+
+                def show_fallback(section: int, failed_provider: str, backup_provider: str) -> None:
+                    st.warning(
+                        f"{failed_provider} unavailable. Retrying section {section} "
+                        f"with {backup_provider}..."
+                    )
+
+                try:
+                    translated = translate_document(
+                        extracted_text,
+                        source_language,
+                        target_language,
+                        provider,
+                        automatic_fallback,
+                        update_progress,
+                        show_fallback,
+                    )
+                    st.session_state.translated_text = translated
+                    st.session_state.translation_source = source_language
+                    st.session_state.translation_target = target_language
+                    st.session_state.translation_provider = provider
+                    st.success("Translation complete. Review and edit it before downloading.")
+                except TranslationError as exc:
+                    st.error(str(exc))
+                finally:
+                    progress.empty()
+
+        translation_matches_selection = (
+            st.session_state.get("translated_text")
+            and st.session_state.get("translation_source") == source_language
+            and st.session_state.get("translation_target") == target_language
+            and st.session_state.get("translation_provider") == provider
+        )
+
+        if translation_matches_selection:
+            st.divider()
+            st.subheader("Translated Document")
+            translated_text = st.text_area(
+                "Editable translation",
+                key="translated_text",
+                height=320,
+                label_visibility="collapsed",
+            )
+            try:
+                docx_data = create_editable_docx(translated_text, target_language)
+                safe_stem = "".join(
+                    char if char.isalnum() or char in "-_" else "_"
+                    for char in Path(uploaded_file.name).stem
+                ).strip("_") or "document"
+                st.download_button(
+                    "Download Editable DOCX",
+                    data=docx_data,
+                    file_name=f"{safe_stem}_translated.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    use_container_width=True,
+                )
+            except Exception as exc:
+                st.error(f"Could not create the Word document: {exc}")
+        elif st.session_state.get("translated_text"):
+            st.info("The language selection changed. Translate again to create a matching result.")
