@@ -1,15 +1,18 @@
 import os
 import re
+import uuid
 from collections.abc import Callable
 
+import requests
 from google import genai
 from groq import Groq
 
 
 GEMINI_MODEL = "gemini-2.5-flash-lite"
 GROQ_MODEL = "llama-3.3-70b-versatile"
-MAX_CHUNK_CHARACTERS = 12_000
-PROVIDERS = ("Gemini", "Groq")
+AZURE_TRANSLATOR_DEFAULT_ENDPOINT = "https://api.cognitive.microsofttranslator.com"
+MAX_CHUNK_CHARACTERS = 8_000
+PROVIDERS = ("Azure Translator", "Gemini", "Groq")
 
 LANGUAGES = {
     "English": "English",
@@ -21,6 +24,18 @@ LANGUAGES = {
     "French": "French",
     "German": "German",
     "Spanish": "Spanish",
+}
+
+AZURE_LANGUAGE_CODES = {
+    "English": "en",
+    "Thai": "th",
+    "Japanese": "ja",
+    "Myanmar": "my",
+    "Simplified Chinese": "zh-Hans",
+    "Korean": "ko",
+    "French": "fr",
+    "German": "de",
+    "Spanish": "es",
 }
 
 
@@ -119,10 +134,83 @@ Requirements:
 Do not state the detected source language in the output."""
 
 
+def translate_with_azure(text: str, source_language: str, target_language: str) -> str:
+    """Translate plain extracted text with Azure Translator Text Translation."""
+    api_key = os.getenv("AZURE_TRANSLATOR_KEY", "").strip()
+    region = os.getenv("AZURE_TRANSLATOR_REGION", "").strip()
+    endpoint = os.getenv(
+        "AZURE_TRANSLATOR_ENDPOINT", AZURE_TRANSLATOR_DEFAULT_ENDPOINT
+    ).strip()
+    if not api_key or not region:
+        raise ProviderAPIError(
+            "Azure Translator", "Azure Translator configuration is missing."
+        )
+
+    params = {
+        "api-version": "3.0",
+        "to": AZURE_LANGUAGE_CODES[target_language],
+    }
+    if source_language != "Auto Detect":
+        params["from"] = AZURE_LANGUAGE_CODES[source_language]
+
+    headers = {
+        "Ocp-Apim-Subscription-Key": api_key,
+        "Ocp-Apim-Subscription-Region": region,
+        "Content-Type": "application/json",
+        "X-ClientTraceId": str(uuid.uuid4()),
+    }
+
+    try:
+        response = requests.post(
+            f"{endpoint.rstrip('/')}/translate",
+            params=params,
+            headers=headers,
+            json=[{"text": text}],
+            timeout=30,
+        )
+    except requests.Timeout as exc:
+        raise ProviderAPIError(
+            "Azure Translator", "Azure Translator request timed out."
+        ) from exc
+    except requests.RequestException as exc:
+        raise ProviderAPIError(
+            "Azure Translator", "Azure Translator network request failed."
+        ) from exc
+
+    if response.status_code in {401, 403}:
+        raise ProviderAPIError(
+            "Azure Translator", "Azure Translator authentication or configuration failed."
+        )
+    if response.status_code == 429:
+        raise ProviderAPIError(
+            "Azure Translator", "Azure Translator rate limit or quota was reached."
+        )
+    if 500 <= response.status_code:
+        raise ProviderAPIError(
+            "Azure Translator", "Azure Translator is temporarily unavailable."
+        )
+    if not response.ok:
+        raise ProviderAPIError(
+            "Azure Translator", "Azure Translator rejected the translation request."
+        )
+
+    try:
+        translated = response.json()[0]["translations"][0]["text"].strip()
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+        raise ProviderAPIError(
+            "Azure Translator", "Could not read the Azure Translator response."
+        ) from exc
+    if not translated:
+        raise ProviderAPIError(
+            "Azure Translator", "Azure Translator returned an empty response."
+        )
+    return translated
+
+
 def translate_with_gemini(text: str, source_language: str, target_language: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
-        raise ProviderAPIError("Gemini", "Gemini API key is missing.")
+        raise ProviderAPIError("Gemini", "Gemini configuration is missing.")
 
     try:
         client = genai.Client(api_key=api_key)
@@ -145,7 +233,7 @@ def translate_with_gemini(text: str, source_language: str, target_language: str)
 def translate_with_groq(text: str, source_language: str, target_language: str) -> str:
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
-        raise ProviderAPIError("Groq", "Groq API key is missing.")
+        raise ProviderAPIError("Groq", "Groq configuration is missing.")
 
     try:
         client = Groq(api_key=api_key)
@@ -170,6 +258,8 @@ def translate_with_groq(text: str, source_language: str, target_language: str) -
 
 def translate_text(text: str, source_language: str, target_language: str, provider: str) -> str:
     """Route one document section to the selected cloud provider."""
+    if provider == "Azure Translator":
+        return translate_with_azure(text, source_language, target_language)
     if provider == "Gemini":
         return translate_with_gemini(text, source_language, target_language)
     if provider == "Groq":
@@ -185,7 +275,7 @@ def translate_document(
     automatic_fallback: bool = True,
     progress_callback: Callable[[int, int, str], None] | None = None,
     fallback_callback: Callable[[int, str, str], None] | None = None,
-) -> str:
+) -> tuple[str, tuple[str, ...]]:
     if not text.strip():
         raise TranslationError("There is no document content to translate.")
     if source_language != "Auto Detect" and source_language not in LANGUAGES:
@@ -193,38 +283,45 @@ def translate_document(
     if target_language not in LANGUAGES:
         raise TranslationError("The selected target language is not supported.")
     if provider not in PROVIDERS:
-        raise TranslationError("The selected AI provider is not supported.")
+        raise TranslationError("The selected translation provider is not supported.")
 
     chunks = chunk_document(text)
     if not chunks:
         raise TranslationError("There is no document content to translate.")
 
-    backup_provider = "Groq" if provider == "Gemini" else "Gemini"
     translations: list[str] = []
+    providers_used: list[str] = []
+    provider_chain = PROVIDERS[PROVIDERS.index(provider) :]
+    if not automatic_fallback:
+        provider_chain = (provider,)
 
     for index, chunk in enumerate(chunks, start=1):
-        if progress_callback:
-            progress_callback(index, len(chunks), provider)
-        try:
-            translated = translate_text(chunk, source_language, target_language, provider)
-        except ProviderAPIError as primary_error:
-            if not automatic_fallback:
-                raise TranslationError(
-                    f"Translation failed at section {index} of {len(chunks)}. {primary_error}"
-                ) from primary_error
-
-            if fallback_callback:
-                fallback_callback(index, provider, backup_provider)
+        translated = None
+        last_error: ProviderAPIError | None = None
+        for provider_index, active_provider in enumerate(provider_chain):
             if progress_callback:
-                progress_callback(index, len(chunks), backup_provider)
+                progress_callback(index, len(chunks), active_provider)
             try:
-                translated = translate_text(chunk, source_language, target_language, backup_provider)
-            except ProviderAPIError as backup_error:
+                translated = translate_text(
+                    chunk, source_language, target_language, active_provider
+                )
+                if active_provider not in providers_used:
+                    providers_used.append(active_provider)
+                break
+            except ProviderAPIError as exc:
+                last_error = exc
+                if provider_index + 1 < len(provider_chain) and fallback_callback:
+                    fallback_callback(
+                        index, active_provider, provider_chain[provider_index + 1]
+                    )
+
+        if translated is None:
+            if automatic_fallback:
                 raise TranslationError(
-                    f"Both providers failed at section {index} of {len(chunks)}. "
-                    f"{primary_error} {backup_error}"
-                ) from backup_error
+                    "Translation failed with all configured providers."
+                ) from last_error
+            raise TranslationError(str(last_error)) from last_error
 
         translations.append(translated)
 
-    return "\n\n".join(translations)
+    return "\n\n".join(translations), tuple(providers_used)

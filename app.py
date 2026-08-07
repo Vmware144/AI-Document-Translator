@@ -18,6 +18,7 @@ def clear_translation() -> None:
     st.session_state.translation_source = None
     st.session_state.translation_target = None
     st.session_state.translation_provider = None
+    st.session_state.translation_providers_used = ()
 
 
 def format_size(size_bytes: int) -> str:
@@ -29,7 +30,7 @@ def format_size(size_bytes: int) -> str:
 
 
 st.title("AI Document Translator")
-st.caption("Upload → Extract → Translate with Gemini → Edit → Download DOCX")
+st.caption("Upload → Extract → Translate in the cloud → Edit → Download DOCX")
 
 uploaded_file = st.file_uploader("Upload PDF or DOCX", type=["pdf", "docx"])
 
@@ -70,10 +71,9 @@ else:
         language_names = list(LANGUAGES)
         source_language = st.selectbox("Source Language", ["Auto Detect", *language_names])
         target_language = st.selectbox("Target Language", language_names, index=1)
-        provider = st.radio("AI Provider", PROVIDERS, horizontal=True, index=0)
-        st.caption(f"Provider: {provider}")
+        provider = st.radio("Translation Provider", PROVIDERS, horizontal=True, index=0)
         automatic_fallback = st.checkbox(
-            "Automatically use backup provider if primary fails",
+            "Automatically use backup providers",
             value=True,
         )
 
@@ -94,12 +94,12 @@ else:
 
                 def show_fallback(section: int, failed_provider: str, backup_provider: str) -> None:
                     st.warning(
-                        f"{failed_provider} unavailable. Retrying section {section} "
-                        f"with {backup_provider}..."
+                        f"{failed_provider} unavailable for section {section}. "
+                        f"Trying {backup_provider}..."
                     )
 
                 try:
-                    translated = translate_document(
+                    translated, providers_used = translate_document(
                         extracted_text,
                         source_language,
                         target_language,
@@ -112,7 +112,12 @@ else:
                     st.session_state.translation_source = source_language
                     st.session_state.translation_target = target_language
                     st.session_state.translation_provider = provider
-                    st.success("Translation complete. Review and edit it before downloading.")
+                    st.session_state.translation_providers_used = providers_used
+                    provider_summary = ", ".join(providers_used)
+                    st.success(
+                        f"Translation completed using {provider_summary}. "
+                        "Review and edit it before downloading."
+                    )
                 except TranslationError as exc:
                     st.error(str(exc))
                 finally:
@@ -134,6 +139,9 @@ else:
                 height=320,
                 label_visibility="collapsed",
             )
+            providers_used = st.session_state.get("translation_providers_used", ())
+            if providers_used:
+                st.caption(f"Translated using: {', '.join(providers_used)}")
             try:
                 docx_data = create_editable_docx(translated_text, target_language)
                 safe_stem = "".join(
