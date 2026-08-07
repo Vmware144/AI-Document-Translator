@@ -38,6 +38,20 @@ GROQ_API_KEY=your_real_groq_api_key
 
 Never commit or share `.env`. It is excluded by `.gitignore`.
 
+For Streamlit Community Cloud, add the same values in the app's **Settings →
+Secrets** using TOML syntax:
+
+```toml
+AZURE_TRANSLATOR_KEY = "your_azure_translator_key"
+AZURE_TRANSLATOR_REGION = "your_azure_region"
+AZURE_TRANSLATOR_ENDPOINT = "https://api.cognitive.microsofttranslator.com"
+GEMINI_API_KEY = "your_gemini_api_key"
+GROQ_API_KEY = "your_groq_api_key"
+```
+
+Streamlit secrets take precedence when present; local environment variables are
+used as the fallback.
+
 Run the app:
 
 ```powershell

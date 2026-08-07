@@ -4,6 +4,7 @@ import uuid
 from collections.abc import Callable
 
 import requests
+import streamlit as st
 from google import genai
 from groq import Groq
 
@@ -49,6 +50,16 @@ class ProviderAPIError(Exception):
     def __init__(self, provider: str, message: str):
         self.provider = provider
         super().__init__(message)
+
+
+def get_secret(name: str, default: str | None = None) -> str | None:
+    """Read Streamlit Cloud secrets first, then fall back to the environment."""
+    try:
+        if name in st.secrets:
+            return st.secrets[name]
+    except Exception:
+        pass
+    return os.getenv(name, default)
 
 
 def _split_oversized_block(block: str, limit: int) -> list[str]:
@@ -136,11 +147,11 @@ Do not state the detected source language in the output."""
 
 def translate_with_azure(text: str, source_language: str, target_language: str) -> str:
     """Translate plain extracted text with Azure Translator Text Translation."""
-    api_key = os.getenv("AZURE_TRANSLATOR_KEY", "").strip()
-    region = os.getenv("AZURE_TRANSLATOR_REGION", "").strip()
-    endpoint = os.getenv(
+    api_key = (get_secret("AZURE_TRANSLATOR_KEY", "") or "").strip()
+    region = (get_secret("AZURE_TRANSLATOR_REGION", "") or "").strip()
+    endpoint = (get_secret(
         "AZURE_TRANSLATOR_ENDPOINT", AZURE_TRANSLATOR_DEFAULT_ENDPOINT
-    ).strip()
+    ) or AZURE_TRANSLATOR_DEFAULT_ENDPOINT).strip()
     if not api_key or not region:
         raise ProviderAPIError(
             "Azure Translator", "Azure Translator configuration is missing."
@@ -208,7 +219,7 @@ def translate_with_azure(text: str, source_language: str, target_language: str) 
 
 
 def translate_with_gemini(text: str, source_language: str, target_language: str) -> str:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = (get_secret("GEMINI_API_KEY", "") or "").strip()
     if not api_key:
         raise ProviderAPIError("Gemini", "Gemini configuration is missing.")
 
@@ -231,7 +242,7 @@ def translate_with_gemini(text: str, source_language: str, target_language: str)
 
 
 def translate_with_groq(text: str, source_language: str, target_language: str) -> str:
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    api_key = (get_secret("GROQ_API_KEY", "") or "").strip()
     if not api_key:
         raise ProviderAPIError("Groq", "Groq configuration is missing.")
 
