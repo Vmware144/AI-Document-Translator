@@ -1,6 +1,12 @@
 import tempfile
 from pathlib import Path
 
+from docling.datamodel.settings import settings as docling_settings
+
+# TorchInductor requires a native C++ compiler on Windows. Model compilation is
+# only a performance optimization, so keep Docling inference portable.
+docling_settings.inference.compile_torch_models = False
+
 from docling.document_converter import DocumentConverter
 
 
